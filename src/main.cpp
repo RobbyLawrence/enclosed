@@ -48,7 +48,7 @@ PuzzleInput parse_puzzle(const std::vector<std::string>& raw_grid, int budget) {
     p.horse_c = -1;
     p.grid.resize(p.rows, std::vector<Cell>(p.cols));
 
-    // Map portal character -> list of locations (for pairing by matching digit)
+    // map portal char -> locations, we'll pair them up by matching digit
     std::map<char, std::vector<std::pair<int,int>>> portal_map;
 
     for (int r = 0; r < p.rows; r++) {
@@ -90,7 +90,7 @@ PuzzleInput parse_puzzle(const std::vector<std::string>& raw_grid, int budget) {
         throw std::runtime_error("No horse found in grid!");
     }
 
-    // each portal pair is stored in the PuzzleInput's portal_pairs in a vector of pairs of two pairs of ints representing coords
+    // shove each portal pair into portal_pairs as a pair of (row, col) coord pairs
     for (auto& [ch, locs] : portal_map) {
         for (size_t i = 0; i + 1 < locs.size(); i += 2) {
             p.portal_pairs.push_back({locs[i], locs[i + 1]});
@@ -100,12 +100,12 @@ PuzzleInput parse_puzzle(const std::vector<std::string>& raw_grid, int budget) {
     return p;
 }
 
-// inline function that checks if a cell is on the boundary
+// checks if a cell is on the boundary
 inline bool is_boundary(int r, int c, int R, int C) {
     return r == 0 || r == R - 1 || c == 0 || c == C - 1;
 }
 
-// grabs list of neighbors and returns them in a vector of pairs representing coords
+// grab neighbors and hand them back as (row, col) pairs
 std::vector<std::pair<int,int>> get_neighbors(
     int r, int c, int R, int C,
     const std::vector<std::pair<std::pair<int,int>, std::pair<int,int>>>& portal_pairs)
@@ -198,7 +198,7 @@ void solve(const PuzzleInput& p) {
         }
         model.setObjective(obj, GRB_MAXIMIZE);
 
-        
+
 
         // c1 is wall budget, need w[r][c] to be <= budget
         GRBLinExpr wall_count = 0;
@@ -225,7 +225,7 @@ void solve(const PuzzleInput& p) {
                 model.addConstr(w[r][c] + e[r][c] <= 1,
                     "mutex_" + std::to_string(r) + "_" + std::to_string(c));
 
-        // c4 horse MUST be enclosed, can't place a wall on the horse
+        // c4: horse must be enclosed, also can't wall the horse
         model.addConstr(e[p.horse_r][p.horse_c] == 1, "horse_enclosed");
         model.addConstr(w[p.horse_r][p.horse_c] == 0, "horse_not_wall");
 
@@ -234,26 +234,25 @@ void solve(const PuzzleInput& p) {
         // all the non-water neighbors either is enclosed or a wall.
         // this yields the equation
         // e[r][c] <= e[neighbor_r][neighbor_c] + w[neighbor_r][neighbor_c]
-        
+
 
         // also, non-water cells on the boundary can't be enclosed since they
-        // can escape off the edge of the grid. don't have to worry about 
+        // can escape off the edge of the grid. don't have to worry about
         // water cells on the edge since e = 0;
 
         for (int r = 0; r < R; r++) {
             for (int c = 0; c < C; c++) {
                 if (p.grid[r][c].is_water) continue;
 
-                // Boundary grass/item cells can't be enclosed
+                // boundary cells can't be enclosed, they can just walk off the edge
                 if (is_boundary(r, c, R, C)) {
                     model.addConstr(e[r][c] == 0,
                         "boundary_" + std::to_string(r) + "_" + std::to_string(c));
                     continue;
                 }
 
-                // For non-boundary cells, check if they have any neighbor
-                // that is out-of-bounds (shouldn't happen for interior cells
-                // in a rectangle, but be safe).
+                // for non-boundary cells, just check all the neighbors.
+                // shouldn't ever be out-of-bounds for a rectangle but being safe.
                 auto nbrs = get_neighbors(r, c, R, C, p.portal_pairs);
                 for (auto [nr, nc] : nbrs) {
                     if (p.grid[nr][nc].is_water) continue;  // water blocks escape
@@ -264,26 +263,20 @@ void solve(const PuzzleInput& p) {
             }
         }
 
-        // --- C6: Flow-based reachability (horse-connectivity) ---
+        // okay so the big connectivity trick: the horse is a source that produces flow,
+        // and every other enclosed cell soaks up exactly 1 unit. this makes sure there
+        // are no disconnected islands
         //
-
-        // the horse is a source, produces flow. all enclosed cells consume exactly 1
-        // unit. this makes sure that all cells are reachable for 
-        // The horse is a source producing flow. Every other enclosed
-        // cell consumes exactly 1 unit. This ensures all enclosed
-        // cells are reachable from the horse through enclosed cells.
-        //
-        // Flow capacity: flow can only traverse edges where both
-        // endpoints are enclosed.
+        // flow capacity: flow can only go through edges where both ends are enclosed
         //
         //   f[src->dst] <= N * e[src_r][src_c]
         //   f[src->dst] <= N * e[dst_r][dst_c]
         //
-        // Conservation:
-        //   Horse:  flow_out - flow_in = (total_enclosed - 1)
-        //   Others: flow_in - flow_out = e[r][c]
+        // conservation:
+        //   horse:  flow_out - flow_in = (total_enclosed - 1)
+        //   others: flow_in - flow_out = e[r][c]
 
-        // Flow capacity constraints
+        // flow capacity constraints
         for (auto& [edge, fvar] : flow) {
             int sr = edge.first / C, sc = edge.first % C;
             int dr = edge.second / C, dc = edge.second % C;
@@ -291,14 +284,14 @@ void solve(const PuzzleInput& p) {
             model.addConstr(fvar <= N * e[dr][dc]);
         }
 
-        // Precompute total enclosed expression (used at horse node)
+        // precompute total enclosed (needed for the horse node's flow constraint)
         GRBLinExpr total_enclosed = 0;
         for (int r = 0; r < R; r++)
             for (int c = 0; c < C; c++)
                 if (!p.grid[r][c].is_water)
                     total_enclosed += e[r][c];
 
-        // Flow conservation at each non-water cell
+        // flow conservation at each non-water cell
         for (int r = 0; r < R; r++) {
             for (int c = 0; c < C; c++) {
                 if (p.grid[r][c].is_water) continue;
@@ -320,19 +313,19 @@ void solve(const PuzzleInput& p) {
                 }
 
                 if (p.grid[r][c].is_horse) {
-                    // Source: pushes out enough flow for all other enclosed cells
+                    // source: push out enough flow for all other enclosed cells
                     model.addConstr(flow_out - flow_in == total_enclosed - 1,
                         "flow_horse");
                 } else {
-                    // Sink: absorbs 1 unit if enclosed, 0 if not
+                    // sink: soak up 1 unit if enclosed, 0 if not
                     model.addConstr(flow_in - flow_out == e[r][c],
                         "flow_" + std::to_string(r) + "_" + std::to_string(c));
                 }
             }
         }
 
-        
-        // Solve
+
+        // solving time
         model.optimize();
 
         int status = model.get(GRB_IntAttr_Status);
@@ -340,7 +333,7 @@ void solve(const PuzzleInput& p) {
             double obj_val = model.get(GRB_DoubleAttr_ObjVal);
             double gap = model.get(GRB_DoubleAttr_MIPGap);
 
-            // ANSI color codes
+            // ansi color codes
             const char* RESET   = "\033[0m";
             const char* BOLD    = "\033[1m";
             const char* DIM     = "\033[2m";
@@ -351,7 +344,7 @@ void solve(const PuzzleInput& p) {
             const char* CYAN    = "\033[1;36m";
             const char* MAGENTA = "\033[1;35m";
             const char* BLUE    = "\033[1;34m";
-            // Background colors for grid cells
+            // background colors for the grid cells
             const char* BG_WATER    = "\033[44m";       // blue bg
             const char* BG_WALL     = "\033[47m\033[30m"; // white bg, black text
             const char* BG_ENCLOSED = "\033[42m\033[30m"; // green bg, black text
@@ -364,7 +357,7 @@ void solve(const PuzzleInput& p) {
 
             std::cout << "\n";
 
-            // Print solution grid with colored blocks
+            // print the solution grid with colored blocks
             std::cout << "  ";
             for (int c = 0; c < C; c++) {
                 std::cout << DIM << (c % 5 == 0 ? std::to_string(c) : " ");
@@ -393,7 +386,7 @@ void solve(const PuzzleInput& p) {
                         else
                             std::cout << BG_ENCLOSED << "  " << RESET;
                     } else {
-                        // Open cell — show what's there dimly
+                        // open cell — show what's there dimly
                         char ch = '.';
                         if (p.grid[r][c].value == 4)  ch = 'C';
                         else if (p.grid[r][c].value == 11) ch = 'G';
@@ -408,7 +401,7 @@ void solve(const PuzzleInput& p) {
                 std::cout << "\n";
             }
 
-            // Legend
+            // legend
             std::cout << "\n  " << BG_ENCLOSED << "  " << RESET << " Enclosed  "
                       << BG_WALL << "##" << RESET << " Wall  "
                       << BG_WATER << "  " << RESET << " Water  "
@@ -418,7 +411,7 @@ void solve(const PuzzleInput& p) {
                       << BG_BEE << " S" << RESET << " Bee  "
                       << BG_PORTAL << " P" << RESET << " Portal\n";
 
-            // Stats
+            // stats
             int walls_used = 0;
             int enclosed_count = 0;
             for (int r = 0; r < R; r++) {
@@ -437,7 +430,7 @@ void solve(const PuzzleInput& p) {
             std::cout << "  " << DIM << "Walls used:     " << RESET << walls_used << " / " << p.budget << "\n";
             std::cout << "  " << DIM << "Enclosed cells: " << RESET << enclosed_count << "\n";
 
-            // Wall placements
+            // wall placements
             std::cout << "  " << DIM << "Wall positions: " << RESET;
             bool first = true;
             for (int r = 0; r < R; r++) {
@@ -466,9 +459,7 @@ void solve(const PuzzleInput& p) {
     }
 }
 
-// -------------------------------------------------------
 // HTTP fetch helpers
-// -------------------------------------------------------
 static size_t curl_write_cb(void* contents, size_t size, size_t nmemb, void* userp) {
     size_t total = size * nmemb;
     static_cast<std::string*>(userp)->append(static_cast<char*>(contents), total);
@@ -501,9 +492,7 @@ std::string fetch_url(const std::string& url) {
     return response;
 }
 
-// -------------------------------------------------------
-// Simple JSON value extraction from window.__LEVEL__ blob
-// -------------------------------------------------------
+// simple json value extraction from the window.__LEVEL__ blob
 static std::string extract_json_string(const std::string& json, const std::string& key) {
     std::string needle = "\"" + key + "\":\"";
     auto pos = json.find(needle);
@@ -540,9 +529,7 @@ static int extract_json_int(const std::string& json, const std::string& key) {
     return std::stoi(num);
 }
 
-// -------------------------------------------------------
-// Fetch puzzle from enclose.horse
-// -------------------------------------------------------
+// fetch puzzle from enclose.horse
 struct FetchedPuzzle {
     std::vector<std::string> grid;
     int budget;
@@ -556,20 +543,20 @@ FetchedPuzzle fetch_puzzle(const std::string& date) {
 
     std::string html = fetch_url(url);
 
-    // Extract the window.__LEVEL__ JSON object
+    // extract the window.__LEVEL__ json blob
     std::string marker = "window.__LEVEL__";
     auto pos = html.find(marker);
     if (pos == std::string::npos) {
         throw std::runtime_error("Could not find window.__LEVEL__ in page");
     }
 
-    // Find the JSON object boundaries
+    // find the json object boundaries
     auto brace_start = html.find('{', pos);
     if (brace_start == std::string::npos) {
         throw std::runtime_error("Could not find JSON start");
     }
 
-    // Find matching closing brace
+    // find the matching closing brace
     int depth = 0;
     size_t brace_end = brace_start;
     for (size_t i = brace_start; i < html.size(); i++) {
@@ -587,10 +574,10 @@ FetchedPuzzle fetch_puzzle(const std::string& date) {
     fp.budget = extract_json_int(json, "budget");
     fp.date = date;
 
-    // Try to extract optional fields
+    // try to grab optional fields, default to "Unknown" if they're missing
     try { fp.name = extract_json_string(json, "name"); } catch (...) { fp.name = "Unknown"; }
 
-    // Split map string by newlines into grid rows
+    // split map string by newlines into grid rows
     std::istringstream ss(map_str);
     std::string line;
     while (std::getline(ss, line)) {
@@ -623,7 +610,7 @@ int main(int argc, char* argv[]) {
 
     PuzzleInput puzzle = parse_puzzle(fp.grid, fp.budget);
 
-    
+
     std::cout << "\033[2m  Grid:         \033[0m" << puzzle.rows << " x " << puzzle.cols << "\n";
     std::cout << "\033[2m  Horse at:     \033[0m(" << puzzle.horse_r << ", " << puzzle.horse_c << ")\n";
     std::cout << "\033[2m  Wall budget:  \033[0m" << puzzle.budget << "\n";
