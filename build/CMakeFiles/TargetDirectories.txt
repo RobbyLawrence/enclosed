@@ -1,0 +1,3 @@
+/Users/robertlawrence/enclosed/build/CMakeFiles/enclosed.dir
+/Users/robertlawrence/enclosed/build/CMakeFiles/edit_cache.dir
+/Users/robertlawrence/enclosed/build/CMakeFiles/rebuild_cache.dir
